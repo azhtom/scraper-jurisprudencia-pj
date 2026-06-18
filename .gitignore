@@ -1,0 +1,21 @@
+# dependencias
+node_modules/
+
+# salida de compilacion
+dist/
+
+# datos generados por el scraper
+salida/
+*.log
+
+# variables de entorno
+.env
+.env.local
+
+# sistema
+.DS_Store
+Thumbs.db
+
+# editores
+.idea/
+*.swp
