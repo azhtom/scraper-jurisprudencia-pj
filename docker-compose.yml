@@ -1,0 +1,16 @@
+services:
+  scraper:
+    build: .
+    image: scraper-jurisprudencia
+    container_name: scraper-jurisprudencia
+    # La salida (PDFs y JSON) queda en la carpeta ./salida de tu maquina.
+    volumes:
+      - ./salida:/app/salida
+    environment:
+      # Ajusta tiempos y reintentos sin tocar el codigo.
+      - DELAY_MS=1200
+      - MAX_INTENTOS=5
+      # - DEBUG=1
+    # Argumentos del scraper. Editalos o sobreescribelos con:
+    #   docker compose run --rm scraper --anio=2024 --max-paginas=2
+    command: ["--corte=1", "--max-paginas=2"]
