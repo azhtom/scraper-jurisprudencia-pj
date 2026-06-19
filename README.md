@@ -14,22 +14,31 @@ ningún navegador automatizado (sin Puppeteer, Playwright ni Selenium).
 ## ¿Cómo funciona el sitio?
 
 El portal es una aplicación **JSF (Mojarra + RichFaces)**, así que el scraping
-no es un simple GET. Lo importante:
+no es un simple GET. El flujo que sigue el scraper:
 
-1. **Sesión y estado.** Cada vista tiene un `javax.faces.ViewState` y una cookie
-   `JSESSIONID` que hay que mantener y reenviar en cada petición.
-2. **Búsqueda.** El formulario de búsqueda vive en `inicio.xhtml`. Al pulsar
-   "Buscar" se envía un POST con todos los campos del formulario más unos
-   parámetros que genera el propio botón (`mojarra.jsfcljs(...)`), incluyendo el
-   tamaño de página (21), el orden y el número de página. El servidor responde
-   con la vista de resultados.
-3. **Paginación.** Se repite el envío cambiando el número de página y refrescando
-   el `ViewState` de cada respuesta.
-4. **PDFs.** Cada resolución expone un enlace de descarga; el scraper lo sigue,
-   valida que la respuesta sea realmente un PDF (`%PDF`) y lo guarda.
+1. **Sesión y estado.** Se abre `inicio.xhtml` para obtener la cookie
+   `JSESSIONID`, el `javax.faces.ViewState` y los parámetros que genera el botón
+   "Buscar" (`mojarra.jsfcljs(...)`). Todo eso se descubre leyendo el HTML, no
+   se fija a mano, porque JSF lo regenera en cada despliegue.
+2. **Búsqueda.** Se envía un POST a `inicio.xhtml` con todo el formulario. El
+   servidor responde con un **302 hacia `resultado.xhtml`** (apuntando a `http://`,
+   que hay que forzar a `https`). El redirect no se sigue en la misma petición:
+   se deja que la cookie de sesión se asiente y luego se pide `resultado.xhtml`
+   aparte, que ya trae la primera página de resultados.
+   - Detalle: la app espera recibir incluso las casillas (checkbox) sin marcar,
+     con valor vacío. Si no se envían, la búsqueda vuelve sin resultados.
+3. **Datos de cada resolución.** Toda la información (expediente, recurso, sala,
+   fecha, tipo, sumilla, etc.) viene embebida en el `onclick` de cada resultado,
+   junto con un `uuid` que identifica al documento.
+4. **Paginación.** Las páginas siguientes se piden con la petición AJAX del
+   `dataScroller` de RichFaces (`formBuscador:data1:page=N`), que devuelve un
+   `partial-response` XML del que se extrae el HTML y el nuevo `ViewState`.
+5. **PDFs.** Cada documento se descarga con un GET directo a
+   `ServletDescarga?uuid=<UUID>`. El scraper valida que la respuesta sea
+   realmente un PDF (`%PDF`) y la guarda con un nombre descriptivo.
 
-> El scraper descubre dinámicamente los parámetros del botón y el `ViewState`,
-> en lugar de fijarlos a mano, porque JSF los regenera en cada despliegue.
+> Hay ~664,000 resoluciones (más de 66,000 páginas). Usa `--max-paginas` para
+> acotar; el scraper puede llegar a todas si se deja corriendo.
 
 ---
 
