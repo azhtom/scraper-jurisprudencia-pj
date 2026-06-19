@@ -25,6 +25,10 @@ interface OpcionesPeticion {
   maxIntentos?: number;
   /** Si es false no se aplica la pausa de cortesia previa. */
   conPausa?: boolean;
+  /** Cabeceras extra para esta peticion. */
+  headers?: Record<string, string>;
+  /** Maximo de redirects a seguir en esta peticion (por defecto 5). */
+  maxRedirects?: number;
 }
 
 /**
@@ -51,6 +55,18 @@ export class HttpClient {
         // para poder detectar el 429 y reintentar.
         validateStatus: () => true,
         maxRedirects: 5,
+        // El sitio responde al POST de busqueda con un 302 hacia http:// (puerto
+        // 80), pero solo sirve por https. Forzamos https al seguir el redirect
+        // para que no falle la conexion.
+        beforeRedirect: (opciones: Record<string, any>) => {
+          if (opciones.protocol === 'http:') {
+            opciones.protocol = 'https:';
+            opciones.port = 443;
+            if (typeof opciones.href === 'string') {
+              opciones.href = opciones.href.replace(/^http:/, 'https:');
+            }
+          }
+        },
         headers: {
           'User-Agent': config.userAgent,
           'Accept-Language': config.acceptLanguage,
@@ -82,9 +98,11 @@ export class HttpClient {
       () =>
         this.axios.post<string>(url, cuerpo, {
           responseType: 'text',
+          maxRedirects: opciones.maxRedirects,
           headers: {
             'Content-Type': 'application/x-www-form-urlencoded',
             Referer: config.baseUrl + referer,
+            ...(opciones.headers ?? {}),
           },
         }),
       url,

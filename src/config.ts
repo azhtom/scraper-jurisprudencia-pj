@@ -51,8 +51,12 @@ export const config = {
     fallidos: 'descargas-fallidas.json',
   },
 
-  // Cuantos resultados pide la app por pagina (lo define el propio sitio: 21).
-  resultadosPorPagina: 21,
+  // Resultados que muestra la app por pagina (10 resoluciones por pagina).
+  // Solo se usa para estimar el total de paginas a partir del total de resultados.
+  resultadosPorPagina: 10,
+
+  // Contenedor donde la app inyecta los resultados (id JSF del panel).
+  idPanel: 'formBuscador:panel',
 };
 
 export type Config = typeof config;
