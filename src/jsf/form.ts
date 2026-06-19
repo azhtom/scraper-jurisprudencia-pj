@@ -39,7 +39,11 @@ export function leerFormulario(html: string, formId = 'formBuscador'): Formulari
     // Los botones/imagenes se agregan aparte segun cual se "pulse".
     if (['submit', 'button', 'image', 'reset'].includes(type)) return;
     if (['checkbox', 'radio'].includes(type)) {
-      if ($(el).attr('checked') !== undefined) campos[name] = $(el).attr('value') ?? 'on';
+      // El backend JSF de este sitio espera recibir tambien las casillas sin
+      // marcar (con valor vacio), a diferencia de un navegador normal. Si no se
+      // envian, la busqueda vuelve sin resultados.
+      campos[name] =
+        $(el).attr('checked') !== undefined ? $(el).attr('value') ?? 'on' : '';
       return;
     }
     campos[name] = $(el).attr('value') ?? '';
