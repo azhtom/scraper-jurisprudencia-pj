@@ -74,14 +74,15 @@ async function main(): Promise<void> {
   let pagina = 1;
   let totalPaginas: number | null = null;
 
-  while (true) {
-    const html = await buscador.buscarPagina(opc.filtros, pagina);
+  // La primera pagina viene del POST de busqueda; las siguientes, por AJAX.
+  let html = await buscador.buscar(opc.filtros);
 
+  while (true) {
     if (opc.volcarHtml) volcar(html, pagina);
 
     if (totalPaginas === null) {
       totalPaginas = detectarTotalPaginas(html, config.resultadosPorPagina);
-      if (totalPaginas) log.info(`Total de paginas detectado: ${totalPaginas}`);
+      if (totalPaginas) log.info(`Paginas totales estimadas: ${totalPaginas}`);
     }
 
     const docs = parsearResultados(html, pagina);
@@ -93,27 +94,8 @@ async function main(): Promise<void> {
     log.ok(`Pagina ${pagina}: ${docs.length} documentos.`);
     documentos.push(...docs);
 
-    // Descarga de PDFs de esta pagina.
     if (opc.descargarPdf) {
-      for (const doc of docs) {
-        if (!doc.pdf) {
-          log.debug(`Sin PDF: ${doc.id}`);
-          continue;
-        }
-        const r = await descargador.descargar(doc);
-        if (r.ok) {
-          fallidos.resolver(doc.id);
-        } else {
-          log.error(`No se pudo descargar ${doc.id}: ${r.motivo}`);
-          fallidos.registrar({
-            id: doc.id,
-            pagina: doc.pagina,
-            motivo: r.motivo ?? 'desconocido',
-            pdf: doc.pdf,
-            fecha: new Date().toISOString(),
-          });
-        }
-      }
+      await descargarPdfsDe(docs, descargador, fallidos);
     }
 
     // Guardamos el progreso pagina a pagina para no perder nada si se corta.
@@ -131,6 +113,7 @@ async function main(): Promise<void> {
     }
 
     pagina++;
+    html = await buscador.paginar(pagina);
   }
 
   const ruta = guardarDocumentos(documentos);
@@ -141,6 +124,34 @@ async function main(): Promise<void> {
       `Quedaron ${pendientes} descargas fallidas. ` +
         `Reintentalas con: npm run retry-fallidos`,
     );
+  }
+}
+
+/** Descarga los PDFs de una pagina, registrando los que fallen. */
+async function descargarPdfsDe(
+  docs: Documento[],
+  descargador: DescargadorPdf,
+  fallidos: RegistroFallidos,
+): Promise<void> {
+  for (const doc of docs) {
+    if (!doc.pdf) {
+      log.debug(`Sin PDF: ${doc.id}`);
+      continue;
+    }
+    const r = await descargador.descargar(doc);
+    if (r.ok) {
+      fallidos.resolver(doc.id);
+    } else {
+      log.error(`No se pudo descargar ${doc.id}: ${r.motivo}`);
+      fallidos.registrar({
+        id: doc.id,
+        uuid: doc.uuid,
+        pagina: doc.pagina,
+        motivo: r.motivo ?? 'desconocido',
+        pdf: doc.pdf,
+        fecha: new Date().toISOString(),
+      });
+    }
   }
 }
 
@@ -158,9 +169,9 @@ async function reintentarFallidos(
   for (const item of lista) {
     const doc: Documento = {
       id: item.id,
+      uuid: item.uuid,
       pagina: item.pagina,
       campos: {},
-      texto: '',
       pdf: item.pdf as Documento['pdf'],
     };
     const r = await descargador.descargar(doc);

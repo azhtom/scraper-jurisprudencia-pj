@@ -59,25 +59,14 @@ export class DescargadorPdf {
     }
   }
 
-  /** Pide los bytes del PDF segun el tipo de enlace detectado. */
+  /** Pide los bytes del PDF (GET directo al servlet de descarga). */
   private async obtenerBytes(doc: Documento): Promise<Buffer | null> {
     const ref = doc.pdf!;
-    const referer = config.paginaResultado;
-
-    if (ref.tipo === 'href' && ref.href) {
-      const res = await this.http.getBinary(this.normalizarUrl(ref.href), referer);
-      return res.status === 200 ? Buffer.from(res.data) : null;
-    }
-
-    if (ref.tipo === 'jsf' && ref.params) {
-      // La accion JSF se envia como POST del formulario a la pagina de resultados.
-      const res = await this.http.postForm(config.paginaResultado, ref.params, referer);
-      // Si responde HTML en vez de binario, no es el PDF.
-      const buf = Buffer.from(res.data, 'binary');
-      return res.status === 200 ? buf : null;
-    }
-
-    return null;
+    const res = await this.http.getBinary(
+      this.normalizarUrl(ref.href),
+      config.paginaResultado,
+    );
+    return res.status === 200 ? Buffer.from(res.data) : null;
   }
 
   /** Pasa una URL relativa de la app a una ruta utilizable por el cliente. */
@@ -93,9 +82,15 @@ export class DescargadorPdf {
     return datos.length > 4 && datos.subarray(0, 5).toString('latin1').startsWith('%PDF');
   }
 
-  /** Nombre de archivo descriptivo y seguro para el sistema de archivos. */
+  /**
+   * Nombre de archivo descriptivo y seguro. Combina expediente, tipo de recurso
+   * y uuid para que sea legible y unico. Ej: "024827-2025_Apelacion_9330e8b2.pdf"
+   */
   private nombreArchivo(doc: Documento): string {
-    const base = (doc.id || 'documento')
+    const partes = [doc.campos.nroExpediente, doc.campos.recurso, doc.uuid.substring(0, 8)]
+      .filter(Boolean)
+      .join('_');
+    const base = (partes || doc.id || doc.uuid)
       .normalize('NFD')
       .replace(/[̀-ͯ]/g, '') // quita tildes (marcas diacriticas)
       .replace(/[^\w.-]+/g, '_')

@@ -4,6 +4,7 @@ import * as path from 'path';
 /** Registro de un PDF que no se pudo descargar, para reintentarlo despues. */
 export interface DescargaFallida {
   id: string;
+  uuid: string;
   pagina: number;
   motivo: string;
   pdf?: unknown;
