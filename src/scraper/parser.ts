@@ -1,178 +1,189 @@
 import * as cheerio from 'cheerio';
-import { extraerParametrosBoton } from '../jsf/form';
 
 /**
- * Referencia a un PDF asociado a un documento. El sitio puede exponer la
- * descarga de dos formas y soportamos ambas:
- *  - "href": un enlace directo a un recurso/servlet que devuelve el PDF.
- *  - "jsf":  un boton/enlace que dispara una accion JSF (POST) y devuelve el PDF.
+ * Referencia a un PDF asociado a un documento. En este sitio la descarga es un
+ * enlace directo a un servlet: /jurisprudenciaweb/ServletDescarga?uuid=<UUID>.
  */
 export interface RefPdf {
-  tipo: 'href' | 'jsf';
-  href?: string;
-  params?: Record<string, string>;
+  tipo: 'href';
+  href: string;
 }
 
 /** Un documento (resolucion) extraido de la pagina de resultados. */
 export interface Documento {
-  /** Id estable si lo encontramos (numero de resolucion o expediente). */
+  /** Id legible: numero de expediente si existe, si no el uuid. */
   id: string;
+  /** Identificador unico del documento en el sistema (clave del PDF). */
+  uuid: string;
   pagina: number;
-  /** Metadatos por etiqueta (ej: "Expediente", "Sumilla", "Fecha"...). */
-  campos: Record<string, string>;
-  /** Texto completo del bloque, util como respaldo. */
-  texto: string;
-  /** Como descargar el PDF, si se detecto un enlace. */
+  /** Metadatos de la resolucion. */
+  campos: {
+    nroExpediente?: string;
+    recurso?: string;
+    pretensiones?: string;
+    tipoResolucion?: string;
+    fechaResolucion?: string;
+    sala?: string;
+    palabrasClave?: string;
+    sumilla?: string;
+  };
+  /** Como descargar el PDF. */
   pdf?: RefPdf;
 }
 
 /**
- * Contenedor de resultados dentro de la pagina. La app inyecta los resultados
- * en `formBuscador:panel`. Si en una calibracion contra el HTML real el
- * selector cambia, se ajusta unicamente aca.
+ * Claves de los metadatos tal como vienen, en orden, dentro del parametro
+ * `parameters` del onclick de cada resolucion. El orden importa: se usa para
+ * delimitar cada valor (asi soportamos valores con comas, comillas, etc.).
  */
-const SELECTOR_PANEL = '#formBuscador\\:panel';
+const CLAVES_META = [
+  'uuid',
+  'recurso',
+  'nroexp',
+  'palabras',
+  'pretensiones',
+  'normaDI',
+  'tipoResolucion',
+  'fechaResolucion',
+  'sala',
+  'sumilla',
+] as const;
 
 /**
- * Extrae los documentos de la pagina de resultados.
+ * Extrae los documentos de una pagina de resultados.
  *
- * Estrategia: cada resolucion se renderiza como un bloque dentro del panel de
- * resultados (tipicamente filas de una tabla RichFaces). Por cada bloque
- * recolectamos su texto, pares "etiqueta: valor" y cualquier enlace a PDF.
+ * Cada resolucion aparece de dos formas complementarias en el HTML:
+ *  - un enlace de descarga directo: `ServletDescarga?uuid=<UUID>`,
+ *  - un enlace "ver" cuyo onclick (RichFaces.ajax) lleva TODOS los metadatos
+ *    (uuid, expediente, sala, fecha, sumilla, etc.).
+ *
+ * Cruzamos ambos por el uuid: el enlace nos da como bajar el PDF y el onclick
+ * nos da la informacion. Funciona igual con el HTML completo (pagina 1) que con
+ * el fragmento que llega por AJAX (paginas siguientes).
  */
 export function parsearResultados(html: string, pagina: number): Documento[] {
   const $ = cheerio.load(html);
 
-  let panel = $(SELECTOR_PANEL);
-  if (panel.length === 0 || panel.children().length === 0) {
-    // Respaldo: algunos render colocan los resultados en una tabla con id
-    // que contiene "panel" o en el contenedor principal de la columna.
-    panel = $('[id*="panel"]').filter((_, el) => $(el).find('a, table, tr').length > 0).first();
-  }
-  if (panel.length === 0) panel = $('body');
+  // 1) Metadatos por uuid, leidos de los onclick.
+  const metaPorUuid = new Map<string, Documento['campos']>();
+  $('[onclick]').each((_, el) => {
+    const onclick = $(el).attr('onclick') ?? '';
+    if (!onclick.includes('parameters') || !onclick.includes('uuid')) return;
+    const meta = extraerMetadatos(onclick);
+    if (meta?.uuid) metaPorUuid.set(meta.uuid, meta.campos);
+  });
 
+  // 2) Enlaces de descarga (uno por documento).
   const documentos: Documento[] = [];
+  const vistos = new Set<string>();
 
-  // Cada fila de la tabla de resultados es un documento. Si el sitio usa otra
-  // estructura (lista de paneles), tambien capturamos bloques con enlaces.
-  const filas = panel.find('table tbody > tr');
-  const bloques = filas.length ? filas : panel.find('div').filter((_, el) => {
-    const t = $(el).text().trim();
-    return t.length > 40 && $(el).find('a').length > 0;
+  $('a[href*="ServletDescarga"]').each((_, el) => {
+    const href = $(el).attr('href') ?? '';
+    const uuid = href.match(/uuid=([0-9a-fA-F-]+)/)?.[1];
+    if (!uuid || vistos.has(uuid)) return;
+    vistos.add(uuid);
+
+    const campos = metaPorUuid.get(uuid) ?? {};
+    documentos.push({
+      id: campos.nroExpediente || uuid,
+      uuid,
+      pagina,
+      campos,
+      pdf: { tipo: 'href', href },
+    });
   });
 
-  bloques.each((i, el) => {
-    const $el = $(el);
-    const texto = limpiar($el.text());
-    if (!texto) return;
-
-    const campos = extraerCampos(texto);
-    const pdf = extraerPdf($, $el);
-    const id = elegirId(campos, texto, pagina, i);
-
-    documentos.push({ id, pagina, campos, texto, pdf });
-  });
+  // 3) Por si hubiera resoluciones con metadatos pero sin enlace de descarga.
+  for (const [uuid, campos] of metaPorUuid) {
+    if (vistos.has(uuid)) continue;
+    vistos.add(uuid);
+    documentos.push({ id: campos.nroExpediente || uuid, uuid, pagina, campos });
+  }
 
   return documentos;
 }
 
 /**
- * Detecta cuantas paginas de resultados hay. RichFaces suele mostrar un
- * "dataScroller" con el numero de paginas; tambien intentamos leer el total
- * de resultados para calcularlo.
+ * Detecta el total de paginas a partir del total de resultados que muestra el
+ * sitio (ej: "de 664879"). Devuelve null si no logra calcularlo.
  */
 export function detectarTotalPaginas(html: string, porPagina: number): number | null {
-  const $ = cheerio.load(html);
-
-  // 1) Numeros de pagina en el scroller.
+  const texto = cheerio.load(html).root().text();
   const numeros: number[] = [];
-  $('[id*="scroller"] a, [class*="dataScroller"] a, [class*="rf-ds"] a').each((_, el) => {
-    const n = Number($(el).text().trim());
-    if (Number.isInteger(n)) numeros.push(n);
-  });
-  if (numeros.length) return Math.max(...numeros);
-
-  // 2) Texto del tipo "123 resultados" / "de 123".
-  const m = $.root().text().match(/(\d+)\s+resultados?/i) || $.root().text().match(/de\s+(\d+)/i);
-  if (m) {
-    const total = Number(m[1]);
-    if (Number.isFinite(total) && total > 0) return Math.ceil(total / porPagina);
+  for (const m of texto.matchAll(/de\s+([\d,\.]+)/gi)) {
+    const n = Number(m[1].replace(/[,\.]/g, ''));
+    if (Number.isFinite(n)) numeros.push(n);
   }
-
-  return null;
-}
-
-/** Quita espacios repetidos y recorta. */
-function limpiar(s: string): string {
-  return s.replace(/\s+/g, ' ').trim();
+  for (const m of texto.matchAll(/([\d,\.]+)\s+resultados?/gi)) {
+    const n = Number(m[1].replace(/[,\.]/g, ''));
+    if (Number.isFinite(n)) numeros.push(n);
+  }
+  const total = numeros.length ? Math.max(...numeros) : 0;
+  return total > 0 ? Math.ceil(total / porPagina) : null;
 }
 
 /**
- * Saca pares "Etiqueta: valor" del texto de un bloque. Es tolerante: si no hay
- * etiquetas claras, igual queda el texto completo en el documento.
+ * Lee el objeto `parameters` del onclick de una resolucion y devuelve sus
+ * metadatos ya limpios. Los valores vienen escapados (comillas como \" y
+ * caracteres como - para el guion), asi que hay que desescaparlos.
  */
-function extraerCampos(texto: string): Record<string, string> {
-  const campos: Record<string, string> = {};
-  const etiquetas = [
-    'Expediente',
-    'N° Expediente',
-    'Numero',
-    'Resolución',
-    'Sumilla',
-    'Materia',
-    'Especialidad',
-    'Sala',
-    'Corte',
-    'Fecha',
-    'Tipo',
-    'Distrito',
-  ];
-  for (const etq of etiquetas) {
-    const re = new RegExp(`${etq}\\s*:?\\s*([^|]+?)(?=(${etiquetas.join('|')})\\s*:|$)`, 'i');
-    const m = texto.match(re);
-    if (m && m[1]) campos[etq] = limpiar(m[1]);
+function extraerMetadatos(
+  onclick: string,
+): { uuid: string; campos: Documento['campos'] } | null {
+  // Normalizamos las comillas escapadas: \" -> "
+  const s = onclick.replace(/\\"/g, '"');
+
+  // Posicion de cada clave presente, para delimitar los valores entre claves.
+  const marcas = CLAVES_META.map((clave) => ({
+    clave,
+    marcador: `"${clave}":"`,
+    pos: s.indexOf(`"${clave}":"`),
+  }))
+    .filter((m) => m.pos >= 0)
+    .sort((a, b) => a.pos - b.pos);
+
+  if (marcas.length === 0) return null;
+
+  const valores: Record<string, string> = {};
+  for (let i = 0; i < marcas.length; i++) {
+    const actual = marcas[i];
+    const siguiente = marcas[i + 1];
+    const inicio = actual.pos + actual.marcador.length;
+    const fin = siguiente ? siguiente.pos : (s.indexOf('"}', inicio) >= 0 ? s.indexOf('"}', inicio) : s.length);
+    let bruto = s.substring(inicio, fin);
+    // Quitamos el cierre del valor: comilla + posible coma/espacios.
+    bruto = bruto.replace(/"[\s,]*$/, '').replace(/[\s,]*$/, '');
+    valores[actual.clave] = desescapar(bruto);
   }
-  return campos;
+
+  if (!valores['uuid']) return null;
+
+  return {
+    uuid: valores['uuid'],
+    campos: {
+      nroExpediente: valores['nroexp'] || undefined,
+      recurso: valores['recurso'] || undefined,
+      pretensiones: valores['pretensiones'] || undefined,
+      tipoResolucion: valores['tipoResolucion'] || undefined,
+      fechaResolucion: valores['fechaResolucion'] || undefined,
+      sala: valores['sala'] || undefined,
+      palabrasClave: valores['palabras'] || undefined,
+      sumilla: valores['sumilla'] || undefined,
+    },
+  };
 }
 
-/** Busca el enlace al PDF dentro del bloque (href directo u onclick JSF). */
-function extraerPdf($: cheerio.CheerioAPI, $bloque: cheerio.Cheerio<any>): RefPdf | undefined {
-  // 1) Enlace directo a un PDF.
-  const directo = $bloque
-    .find('a[href]')
-    .filter((_, a) => /\.pdf|pdf|descarga|resolucion|stream/i.test($(a).attr('href') ?? ''))
-    .first();
-  if (directo.length) {
-    return { tipo: 'href', href: directo.attr('href') ?? '' };
-  }
-
-  // 2) Accion JSF en un onclick (mojarra.jsfcljs) que abre/descarga la resolucion.
-  const conOnclick = $bloque
-    .find('a[onclick], input[onclick], button[onclick]')
-    .filter((_, a) => /resolucion|pdf|descarga|ver/i.test($(a).attr('onclick') ?? ''))
-    .first();
-  if (conOnclick.length) {
-    const params = extraerParametrosBoton(conOnclick.attr('onclick') ?? '');
-    if (params) return { tipo: 'jsf', params };
-  }
-
-  return undefined;
-}
-
-/** Elige un id legible para el documento (y para nombrar el PDF). */
-function elegirId(
-  campos: Record<string, string>,
-  texto: string,
-  pagina: number,
-  indice: number,
-): string {
-  const candidato =
-    campos['Expediente'] || campos['N° Expediente'] || campos['Resolución'] || campos['Numero'];
-  if (candidato) return candidato;
-
-  // Patron tipico de expediente: 12345-2023-...
-  const m = texto.match(/\d{2,6}-\d{4}[-\w]*/);
-  if (m) return m[0];
-
-  return `p${pagina}-${indice + 1}`;
+/**
+ * Desescapa los valores. Vienen con escapes anidados del lado del servidor, asi
+ * que un mismo caracter puede llevar uno o varios backslashes por delante
+ * (ej: el guion del uuid llega como `\\u002D`). Toleramos backslashes repetidos.
+ */
+function desescapar(v: string): string {
+  return v
+    .replace(/\\+u([0-9a-fA-F]{4})/g, (_, h) => String.fromCharCode(parseInt(h, 16)))
+    .replace(/\\+\//g, '/')
+    .replace(/\\+n/g, ' ')
+    .replace(/\\+/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
 }
